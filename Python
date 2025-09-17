@@ -1,0 +1,378 @@
+from decimal import Decimal, getcontext
+import json
+import os
+import sys
+import math
+from PyQt5.QtWidgets import (QApplication, QMainWindow, QTabWidget, QWidget, QVBoxLayout, QHBoxLayout,
+                             QPushButton, QLabel, QCheckBox, QComboBox)
+from PyQt5.QtCore import QTimer
+from PyQt5.QtGui import QFont
+
+getcontext().prec = 100  # High precision for big numbers
+
+class AntimatterDimensions:
+    def __init__(self):
+        self.reset_game()
+
+    def reset_game(self):
+        self.antimatter = Decimal('10')
+        self.dimensions = [Decimal(0)] * 8
+        self.dim_mult = Decimal('1')
+        self.dim_purchased = [0] * 8
+        self.dim_base_costs = [Decimal('10'), Decimal('100'), Decimal('1e4'), Decimal('1e6'), Decimal('1e9'), Decimal('1e13'), Decimal('1e18'), Decimal('1e24')]
+        self.dim_cost_mults = [Decimal('1e3'), Decimal('1e4'), Decimal('1e5'), Decimal('1e6'), Decimal('1e8'), Decimal('1e10'), Decimal('1e12'), Decimal('1e15')]
+        self.dim_costs = self.dim_base_costs[:]
+        self.unlocked_dims = 1
+        self.tickspeed = Decimal('1')
+        self.tick_power = Decimal('1')
+        self.tick_upgrades = 0
+        self.tick_cost = Decimal('1e3')
+        self.boosts = 0
+        self.galaxies = 0
+        self.infinity_points = 0
+        self.infinities = 0
+        self.eternities = 0
+        self.eternity_points = 0
+        self.achievements = set()
+        self.challenges = [False] * 12
+        self.current_challenge = -1
+        self.autobuyers = {'dims': False, 'ticks': False, 'boost': False, 'galaxy': False}
+        self.infinity_upgrades = [0] * 10
+        self.achievement_mult = Decimal('1')
+
+    def get_dim_cost(self, dim):
+        if dim >= 8: return Decimal('inf')
+        exp = self.dim_purchased[dim] // 10
+        return self.dim_base_costs[dim] * self.dim_cost_mults[dim] ** exp
+
+    def buy_dim(self, dim, max_buy=False):
+        if dim >= self.unlocked_dims or dim >= 8: return False
+        cost = self.get_dim_cost(dim)
+        if max_buy:
+            afford = 0
+            temp_cost = cost
+            while self.antimatter >= temp_cost:
+                afford += 1
+                self.dim_purchased[dim] += 1
+                exp = self.dim_purchased[dim] // 10
+                temp_cost = self.dim_base_costs[dim] * self.dim_cost_mults[dim] ** exp
+            if afford > 0:
+                self.antimatter -= sum(self.get_dim_cost(dim) for _ in range(afford))
+                self.dimensions[dim] += Decimal(afford)
+                return True
+        else:
+            if self.antimatter >= cost:
+                self.antimatter -= cost
+                self.dimensions[dim] += 1
+                self.dim_purchased[dim] += 1
+                return True
+        return False
+
+    def buy_tick(self):
+        if self.antimatter < self.tick_cost: return False
+        self.antimatter -= self.tick_cost
+        self.tick_upgrades += 1
+        self.tick_power *= Decimal('0.89')
+        self.tick_cost *= Decimal('1.5')
+        return True
+
+    def boost(self):
+        if self.dimensions[self.unlocked_dims - 1] < Decimal('1e3'): return False
+        self.boosts += 1
+        self.dim_mult *= Decimal('2')
+        self.dimensions = [d / 10 for d in self.dimensions]
+        if self.unlocked_dims < 8:
+            self.unlocked_dims += 1
+        self.check_achievements()
+        return True
+
+    def galaxy(self):
+        if self.dimensions[7] < Decimal('80'): return False
+        self.galaxies += 1
+        self.tick_power *= Decimal('1.02')
+        self.dimensions = self.dimensions[:4] + [Decimal(0)] * 4
+        self.unlocked_dims = 4
+        self.boosts = 0
+        self.dim_mult = Decimal('1')
+        return True
+
+    def big_crunch(self):
+        if self.antimatter < Decimal('1.8e308'): return False
+        self.infinity_points += int(math.log10(float(self.antimatter)) - 308) + 1
+        self.infinities += 1
+        self.antimatter = Decimal('10')
+        self.dimensions = [Decimal(0)] * 8
+        self.dim_purchased = [0] * 8
+        self.tick_upgrades = 0
+        self.tick_power = Decimal('1')
+        self.tick_cost = Decimal('1e3')
+        self.boosts = 0
+        self.unlocked_dims = 1
+        self.dim_mult = Decimal('1')
+        if self.current_challenge != -1:
+            self.challenges[self.current_challenge] = True
+            self.current_challenge = -1
+        self.check_achievements()
+        return True
+
+    def enter_challenge(self, chal):
+        if chal < 1 or chal > 12 or self.challenges[chal-1]: return False
+        self.current_challenge = chal - 1
+        self.reset_game()
+        return True
+
+    def eternity(self):
+        if self.infinities < 10: return False
+        self.eternity_points += 1
+        self.eternities += 1
+        self.reset_game()
+        return True
+
+    def check_achievements(self):
+        if self.infinities >= 1 and 0 not in self.achievements:
+            self.achievements.add(0)
+            self.achievement_mult *= Decimal('1.1')
+
+    def update_production(self, delta):
+        ticks = int(delta / self.tickspeed)
+        for _ in range(ticks):
+            for d in range(7, -1, -1):
+                if d == 7:
+                    self.dimensions[d] += Decimal('0.1') * self.dim_mult * self.tick_power
+                else:
+                    prod_rate = self.dimensions[d+1] * Decimal('0.1') * self.dim_mult * self.tick_power
+                    self.dimensions[d] += prod_rate
+            if self.current_challenge != 0:  # Simplified C1
+                self.antimatter += self.dimensions[0] * self.dim_mult * self.achievement_mult
+
+    def auto_buy(self):
+        if self.autobuyers['dims']:
+            for d in range(self.unlocked_dims):
+                self.buy_dim(d, max_buy=True)
+        if self.autobuyers['ticks']:
+            self.buy_tick()
+        if self.autobuyers['boost'] and self.boosts < 8:
+            self.boost()
+        if self.autobuyers['galaxy']:
+            self.galaxy()
+
+    def save(self):
+        data = {
+            'antimatter': str(self.antimatter),
+            'dimensions': [str(d) for d in self.dimensions],
+            'dim_purchased': self.dim_purchased,
+            'unlocked_dims': self.unlocked_dims,
+            'tick_power': str(self.tick_power),
+            'tick_upgrades': self.tick_upgrades,
+            'tick_cost': str(self.tick_cost),
+            'boosts': self.boosts,
+            'galaxies': self.galaxies,
+            'infinity_points': self.infinity_points,
+            'infinities': self.infinities,
+            'eternity_points': self.eternity_points,
+            'eternities': self.eternities,
+            'achievements': list(self.achievements),
+            'challenges': self.challenges,
+            'current_challenge': self.current_challenge,
+            'autobuyers': self.autobuyers,
+            'infinity_upgrades': self.infinity_upgrades
+        }
+        with open('ad_save.json', 'w') as f:
+            json.dump(data, f)
+
+    def load(self):
+        if os.path.exists('ad_save.json'):
+            with open('ad_save.json', 'r') as f:
+                data = json.load(f)
+            self.antimatter = Decimal(data['antimatter'])
+            self.dimensions = [Decimal(d) for d in data['dimensions']]
+            self.dim_purchased = data['dim_purchased']
+            self.unlocked_dims = data['unlocked_dims']
+            self.tick_power = Decimal(data['tick_power'])
+            self.tick_upgrades = data['tick_upgrades']
+            self.tick_cost = Decimal(data['tick_cost'])
+            self.boosts = data['boosts']
+            self.galaxies = data['galaxies']
+            self.infinity_points = data['infinity_points']
+            self.infinities = data['infinities']
+            self.eternity_points = data['eternity_points']
+            self.eternities = data['eternities']
+            self.achievements = set(data['achievements'])
+            self.challenges = data['challenges']
+            self.current_challenge = data['current_challenge']
+            self.autobuyers = data['autobuyers']
+            self.infinity_upgrades = data['infinity_upgrades']
+            self.dim_costs = [self.get_dim_cost(i) for i in range(8)]
+            self.achievement_mult = Decimal('1')
+
+class ADWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.game = AntimatterDimensions()
+        self.init_ui()
+        self.game.load()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.update_game)
+        self.timer.start(1000)  # Update every 1s
+
+    def init_ui(self):
+        self.setWindowTitle("Antimatter Dimensions Clone")
+        self.setGeometry(100, 100, 600, 800)
+        self.setStyleSheet("""
+            QMainWindow { background-color: #1e1e2e; color: #cdd6f4; }
+            QTabWidget::pane { border: 1px solid #444; background: #1e1e2e; }
+            QTabBar::tab { 
+                background: #2e2e3e; color: #cdd6f4; padding: 10px; 
+                border-top-left-radius: 4px; border-top-right-radius: 4px;
+            }
+            QTabBar::tab:selected { background: #89b4fa; color: #1e1e2e; }
+            QPushButton { 
+                background-color: #585b70; color: #cdd6f4; 
+                border: 1px solid #89b4fa; border-radius: 5px; 
+                padding: 10px; min-height: 48px; font-size: 16px;
+            }
+            QPushButton:hover { background-color: #89b4fa; color: #1e1e2e; }
+            QPushButton:disabled { background-color: #444; color: #888; }
+            QLabel { font-size: 16px; color: #cdd6f4; }
+            QCheckBox { font-size: 16px; color: #cdd6f4; }
+            QComboBox { 
+                background-color: #585b70; color: #cdd6f4; 
+                border: 1px solid #89b4fa; border-radius: 5px; padding: 5px; 
+            }
+        """)
+        font = QFont("Arial", 14)
+        self.setFont(font)
+
+        # Tabs
+        tabs = QTabWidget()
+        self.setCentralWidget(tabs)
+        self.dim_tab = QWidget()
+        self.infinity_tab = QWidget()
+        self.eternity_tab = QWidget()
+        tabs.addTab(self.dim_tab, "Dimensions")
+        tabs.addTab(self.infinity_tab, "Infinity")
+        tabs.addTab(self.eternity_tab, "Eternity")
+
+        # Dimensions Tab
+        dim_layout = QVBoxLayout()
+        self.antimatter_label = QLabel(f"Antimatter: {self.game.antimatter:.2e}")
+        dim_layout.addWidget(self.antimatter_label)
+
+        self.dim_labels = []
+        self.dim_buy_buttons = []
+        self.dim_max_buttons = []
+        for i in range(8):
+            label = QLabel(f"{i+1}D: {self.game.dimensions[i]:.2e} (Cost: {self.game.get_dim_cost(i):.2e})")
+            self.dim_labels.append(label)
+            buy_btn = QPushButton(f"Buy {i+1}D")
+            buy_btn.clicked.connect(lambda _, d=i: self.game.buy_dim(d))
+            max_btn = QPushButton(f"Max {i+1}D")
+            max_btn.clicked.connect(lambda _, d=i: self.game.buy_dim(d, max_buy=True))
+            self.dim_buy_buttons.append(buy_btn)
+            self.dim_max_buttons.append(max_btn)
+            hbox = QHBoxLayout()
+            hbox.addWidget(label)
+            hbox.addWidget(buy_btn)
+            hbox.addWidget(max_btn)
+            dim_layout.addLayout(hbox)
+
+        self.tick_label = QLabel(f"Tickspeed: {self.game.tick_upgrades} upgrades, cost {self.game.tick_cost:.2e}")
+        self.tick_button = QPushButton("Buy Tickspeed")
+        self.tick_button.clicked.connect(self.game.buy_tick)
+        self.boost_label = QLabel(f"Boosts: {self.game.boosts}")
+        self.boost_button = QPushButton("Dimension Boost")
+        self.boost_button.clicked.connect(self.game.boost)
+        self.galaxy_label = QLabel(f"Galaxies: {self.game.galaxies}")
+        self.galaxy_button = QPushButton("Antimatter Galaxy")
+        self.galaxy_button.clicked.connect(self.game.galaxy)
+
+        dim_layout.addWidget(self.tick_label)
+        dim_layout.addWidget(self.tick_button)
+        dim_layout.addWidget(self.boost_label)
+        dim_layout.addWidget(self.boost_button)
+        dim_layout.addWidget(self.galaxy_label)
+        dim_layout.addWidget(self.galaxy_button)
+        dim_layout.addStretch()
+        self.dim_tab.setLayout(dim_layout)
+
+        # Infinity Tab
+        inf_layout = QVBoxLayout()
+        self.inf_label = QLabel(f"Infinities: {self.game.infinities}, IP: {self.game.infinity_points}")
+        self.crunch_button = QPushButton("Big Crunch")
+        self.crunch_button.clicked.connect(self.game.big_crunch)
+        inf_layout.addWidget(self.inf_label)
+        inf_layout.addWidget(self.crunch_button)
+
+        self.autobuyer_checks = {}
+        for key, name in [('dims', 'Dimensions'), ('ticks', 'Tickspeed'), ('boost', 'Boost'), ('galaxy', 'Galaxy')]:
+            check = QCheckBox(f"Autobuy {name}")
+            check.setChecked(self.game.autobuyers[key])
+            check.stateChanged.connect(lambda state, k=key: self.toggle_autobuyer(k, state))
+            self.autobuyer_checks[key] = check
+            inf_layout.addWidget(check)
+
+        self.chal_label = QLabel("Challenges")
+        self.chal_combo = QComboBox()
+        self.chal_combo.addItems(["None"] + [f"Challenge {i}" for i in range(1, 13)])
+        self.chal_combo.currentIndexChanged.connect(self.select_challenge)
+        inf_layout.addWidget(self.chal_label)
+        inf_layout.addWidget(self.chal_combo)
+        inf_layout.addStretch()
+        self.infinity_tab.setLayout(inf_layout)
+
+        # Eternity Tab
+        et_layout = QVBoxLayout()
+        self.et_label = QLabel(f"Eternities: {self.game.eternities}, EP: {self.game.eternity_points}")
+        self.et_button = QPushButton("Eternity")
+        self.et_button.clicked.connect(self.game.eternity)
+        et_layout.addWidget(self.et_label)
+        et_layout.addWidget(self.et_button)
+        et_layout.addStretch()
+        self.eternity_tab.setLayout(et_layout)
+
+        # Save/Load
+        save_load_layout = QHBoxLayout()
+        save_btn = QPushButton("Save")
+        save_btn.clicked.connect(self.game.save)
+        load_btn = QPushButton("Load")
+        load_btn.clicked.connect(self.game.load)
+        save_load_layout.addWidget(save_btn)
+        save_load_layout.addWidget(load_btn)
+        dim_layout.addLayout(save_load_layout)
+
+    def toggle_autobuyer(self, key, state):
+        if self.game.infinity_points >= 1:
+            self.game.autobuyers[key] = bool(state)
+            if state:
+                self.game.infinity_points -= 1
+
+    def select_challenge(self, index):
+        if index == 0:
+            self.game.current_challenge = -1
+        else:
+            self.game.enter_challenge(index)
+
+    def update_game(self):
+        self.game.update_production(1)
+        self.game.auto_buy()
+        self.antimatter_label.setText(f"Antimatter: {self.game.antimatter:.2e}")
+        for i in range(8):
+            self.dim_labels[i].setText(f"{i+1}D: {self.game.dimensions[i]:.2e} (Cost: {self.game.get_dim_cost(i):.2e})")
+            self.dim_buy_buttons[i].setEnabled(i < self.game.unlocked_dims and self.game.antimatter >= self.game.get_dim_cost(i))
+            self.dim_max_buttons[i].setEnabled(i < self.game.unlocked_dims and self.game.antimatter >= self.game.get_dim_cost(i))
+        self.tick_label.setText(f"Tickspeed: {self.game.tick_upgrades} upgrades, cost {self.game.tick_cost:.2e}")
+        self.tick_button.setEnabled(self.game.antimatter >= self.game.tick_cost)
+        self.boost_label.setText(f"Boosts: {self.game.boosts}")
+        self.boost_button.setEnabled(self.game.dimensions[self.game.unlocked_dims - 1] >= Decimal('1e3') and self.game.boosts < 8)
+        self.galaxy_label.setText(f"Galaxies: {self.game.galaxies}")
+        self.galaxy_button.setEnabled(self.game.dimensions[7] >= Decimal('80'))
+        self.inf_label.setText(f"Infinities: {self.game.infinities}, IP: {self.game.infinity_points}")
+        self.crunch_button.setEnabled(self.game.antimatter >= Decimal('1.8e308'))
+        self.et_label.setText(f"Eternities: {self.game.eternities}, EP: {self.game.eternity_points}")
+        self.et_button.setEnabled(self.game.infinities >= 10)
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = ADWindow()
+    window.show()
+    sys.exit(app.exec_())
